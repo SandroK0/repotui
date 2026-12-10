@@ -1,57 +1,23 @@
-package main
+package git
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SandroK0/repotui/internal/git/gittest"
 )
 
-func run(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
+var (
+	run        = gittest.Run
+	commit     = gittest.Commit
+	isolateGit = gittest.Isolate
+)
 
-func commit(t *testing.T, dir, file string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, file), []byte(file), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(t, dir, "add", file)
-	run(t, dir, "commit", "-q", "-m", file)
-}
-
-func isolateGit(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_AUTHOR_NAME", "test")
-	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "test")
-	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
-}
-
-// setup returns a clone of a local origin on main, plus a second working copy ("upstream") that can push to that origin.
 func setup(t *testing.T) (upstream string, repo Repo) {
 	t.Helper()
-	isolateGit(t)
-	dir := t.TempDir()
-	origin := filepath.Join(dir, "origin.git")
-	run(t, dir, "init", "-q", "--bare", "-b", "main", origin)
-
-	upstream = filepath.Join(dir, "upstream")
-	run(t, dir, "clone", "-q", origin, upstream)
-	commit(t, upstream, "readme")
-	run(t, upstream, "push", "-q", "origin", "main")
-
-	clone := filepath.Join(dir, "clone")
-	run(t, dir, "clone", "-q", origin, clone)
+	upstream, clone := gittest.Clone(t)
 	return upstream, Repo{Name: "clone", Path: clone}
 }
 
@@ -305,12 +271,12 @@ func TestDiffCombinesStagedAndUnstagedEdits(t *testing.T) {
 	run(t, repo.Path, "add", "readme")
 	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("one\ntwo\n"), 0o644)
 
-	lines, err := repo.Diff(Change{Path: "readme", Code: "M"})
+	d, err := repo.Diff(Change{Path: "readme", Code: "M"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	text := strings.Join(lines, "\n")
+	text := strings.Join(d.Patch, "\n")
 	for _, want := range []string{"-readme", "+one", "+two", "@@"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("diff missing %q:\n%s", want, text)
@@ -322,10 +288,10 @@ func TestDiffShowsUntrackedFileAsAdded(t *testing.T) {
 	_, repo := setup(t)
 	os.WriteFile(filepath.Join(repo.Path, "new"), []byte("a\nb\n"), 0o644)
 
-	lines, err := repo.Diff(Change{Path: "new", Code: "?"})
+	d, err := repo.Diff(Change{Path: "new", Code: "?"})
 
-	if err != nil || strings.Join(lines, "\n") != "@@ -0,0 +1,2 @@\n+a\n+b" {
-		t.Fatalf("got %q, %v", lines, err)
+	if err != nil || strings.Join(d.Patch, "\n") != "@@ -0,0 +1,2 @@\n+a\n+b" {
+		t.Fatalf("got %q, %v", d.Patch, err)
 	}
 }
 
@@ -337,9 +303,47 @@ func TestDiffWorksBeforeTheFirstCommit(t *testing.T) {
 	run(t, dir, "add", "a")
 	repo := Repo{Name: "fresh", Path: dir}
 
-	lines, err := repo.Diff(Change{Path: "a", Code: "A"})
+	d, err := repo.Diff(Change{Path: "a", Code: "A"})
 
-	if err != nil || !strings.Contains(strings.Join(lines, "\n"), "+hello") {
-		t.Fatalf("got %q, %v", lines, err)
+	if err != nil || !strings.Contains(strings.Join(d.Patch, "\n"), "+hello") {
+		t.Fatalf("got %q, %v", d.Patch, err)
+	}
+}
+func TestStatusOfMissingFolder(t *testing.T) {
+	_, err := Repo{Path: filepath.Join(t.TempDir(), "gone")}.Status()
+
+	if err == nil || err.Error() != "folder not found" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStatusOfFolderInsideAnotherRepoIsNotARepo(t *testing.T) {
+	_, repo := setup(t)
+	inner := filepath.Join(repo.Path, "plain")
+	os.Mkdir(inner, 0o755)
+
+	_, err := Repo{Path: inner}.Status()
+
+	if err == nil || err.Error() != "not a git repo" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDiffHasTheWholeFileOnBothSides(t *testing.T) {
+	_, repo := setup(t)
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("edited\n"), 0o644)
+	os.WriteFile(filepath.Join(repo.Path, "new"), []byte("hello\n"), 0o644)
+
+	for _, c := range []struct {
+		change        Change
+		before, after string
+	}{
+		{Change{Path: "readme", Code: "M"}, "readme", "edited\n"},
+		{Change{Path: "new", Code: "?"}, "", "hello\n"},
+	} {
+		d, err := repo.Diff(c.change)
+		if err != nil || d.Before != c.before || d.After != c.after {
+			t.Errorf("%s: got %q and %q, %v", c.change.Path, d.Before, d.After, err)
+		}
 	}
 }

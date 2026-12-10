@@ -10,7 +10,7 @@ A terminal UI for keeping an eye on a folder full of git repos. See every repo's
 - **Live**: re-reads every repo every 3 seconds, so changes made in your editor or another terminal show up on their own.
 - **Switch branches** from a filterable picker that includes branches that only exist on the remote.
 - **Pull, fetch, stash and jump to master/main** for one repo or all of them at once.
-- **Diff view**: list a repo's changed files and read each one's diff without leaving the app.
+- **Diff view**: a sidebar of a repo's changed files next to the selected one's diff, in GitHub's dark or light colours.
 - **Search** repos by name or branch, vi-style, and run the "all" actions on just the matches.
 - **Activity panel** with the result of each action, including git's own error message when something fails.
 
@@ -38,14 +38,16 @@ repotui ~/code
 
 Pass the folder that contains your repos, or run it with no argument from inside that folder. repotui lists every direct subfolder that is a git repo.
 
+You can also run it from anywhere inside a single repo to open just that one. If that repo's top folder has other repos directly inside it, they're listed too.
+
 ### Repos in other places
 
 If some of your repos live somewhere else, list them in a `.repotui.conf` file in the folder you run repotui from:
 
 ```
 # repos that live outside this folder
-~/code/plannr-sdk
-sdk = ~/some/other/place/plannr-nuxt-api-sdk
+~/code/my-sdk
+client = ~/some/other/place/api-client
 ../tools/cli
 ```
 
@@ -66,8 +68,9 @@ sdk = ~/some/other/place/plannr-nuxt-api-sdk
 | `f` / `F` | Fetch the selected repo / all repos |
 | `m` / `M` | Switch to master or main in the selected repo / all repos |
 | `s` / `S` | Stash changes in the selected repo / all repos with changes |
+| `z` | Open the selected repo's stashes |
 | `n` | Create a new branch in the selected repo |
-| `d` | Show the selected repo's changed files and their diffs |
+| `d` | Open the diff view for the selected repo |
 | `r` | Refresh now |
 | `q` | Quit |
 
@@ -83,11 +86,42 @@ Type to filter, `↑` `↓` to move, `enter` to check out. Branches that only ex
 
 ![Diff view](docs/screenshots/diff.png)
 
-Press `d` on a repo with changes to list its changed files: `M` modified, `A` added, `D` deleted, `R` renamed and `?` untracked. Press `enter` to open a file's diff. Staged and unstaged edits are shown together as one diff against the last commit, and an untracked file is shown as all added lines.
+Press `d` on a repo with changes. Its changed files are listed on the left, grouped by folder, and the selected file's diff is on the right. Files are marked `M` modified, `A` added, `D` deleted, `R` renamed or `?` untracked. Staged and unstaged edits are shown together as one diff against the last commit, and an untracked file is shown as all added lines.
 
-In the diff, `↑` `↓` / `j` `k` scroll, `space` / `b` page, `g` / `G` jump to the top or bottom, and `n` / `p` move to the next or previous file, and `s` switches between the unified view and a side-by-side view with the old file on the left and the new one on the right. The layout you pick stays in place as you move between files. `esc` goes back to the file list, and `esc` again back to the repos. The 3-second refresh doesn't touch an open diff; press `r` in the file list to reload it.
+| Key | Action |
+| --- | --- |
+| `↑` `↓` / `j` `k` | Switch file, or scroll once you're in the diff |
+| `enter` / `tab` | Move into the diff (`tab` again, or `esc`, goes back to the files) |
+| `n` / `p` | Next or previous file, from either side |
+| `space` / `b` | Page down or up |
+| `g` / `G` | Top or bottom of the diff |
+| `s` | Switch between side by side (the default) and unified |
+| `t` | Switch between the GitHub dark and GitHub light themes |
+| `r` | Reload the files and the diff |
+| `esc` | Back |
 
-![Side-by-side diff](docs/screenshots/diff-split.png)
+You can also use the mouse: click a file to open it, click the diff to scroll it with the keys, and use the wheel over either side. To select text in the diff view, hold your terminal's bypass key while dragging (usually `shift`, or `option` in iTerm2 and `fn` in Terminal).
+
+The 3-second refresh doesn't touch an open diff; press `r` to reload it.
+
+![Unified diff](docs/screenshots/diff-unified.png)
+
+Diffs are coloured like on GitHub, with syntax highlighting and the changed words marked. repotui starts with the dark or light theme depending on your terminal's background.
+
+![Diff in the GitHub light theme](docs/screenshots/diff-light.png)
+
+### Bringing back stashes
+
+Press `z` to list the selected repo's stashes, including ones made outside repotui.
+
+| Key | Action |
+| --- | --- |
+| `enter` | Look through the stash's files in the diff view |
+| `a` | Apply the whole stash and keep it |
+| `p` | Pop: apply the whole stash, then remove it |
+| `esc` | Back |
+
+While looking through a stash, `a` applies just the selected file and `A` applies everything. The stash is kept either way. If a file has changed since it was stashed, git merges the two, which can leave conflicts to resolve. If it clashes with edits you haven't committed, nothing is applied.
 
 ### Searching
 
@@ -104,6 +138,13 @@ In the diff, `↑` `↓` / `j` `k` scroll, `space` / `b` page, `g` / `G` jump to
 
 ## Development
 
+| Package | What it does |
+| --- | --- |
+| `internal/git` | Reads and changes repos by running git |
+| `internal/workspace` | Decides which repos to show, from the folder and `.repotui.conf` |
+| `internal/diff` | Turns one file's diff into coloured lines, GitHub style |
+| `internal/tui` | The screens and keys |
+
 ```bash
 go test ./...
 ```
@@ -113,5 +154,5 @@ The tests run against throwaway git repos with a local remote, so they need no n
 The screenshots above are generated from a folder of fake repos. To regenerate them, install [freeze](https://github.com/charmbracelet/freeze) and run:
 
 ```bash
-go test -tags screenshots -run TestScreenshots .
+go test -tags screenshots -run TestScreenshots ./internal/tui
 ```

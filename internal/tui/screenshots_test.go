@@ -2,10 +2,10 @@
 
 // Regenerates the README screenshots against a folder of fake repos:
 //
-//	go test -tags screenshots -run TestScreenshots .
+//	go test -tags screenshots -run TestScreenshots ./internal/tui
 //
 // Needs freeze (https://github.com/charmbracelet/freeze) on PATH.
-package main
+package tui
 
 import (
 	"os"
@@ -17,6 +17,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
+
+	"github.com/SandroK0/repotui/internal/git/gittest"
+	"github.com/SandroK0/repotui/internal/workspace"
 )
 
 type showcaseRepo struct {
@@ -41,8 +44,34 @@ var showcase = []showcaseRepo{
 	{name: "web-dashboard", checkout: "spike/new-charts", local: true},
 }
 
+// button is a source file in the showcase repo with changes; wipButton is its uncommitted version.
+const button = `import { forwardRef } from "react";
+
+type ButtonProps = {
+  label: string;
+  onClick: () => void;
+};
+
+// The default button for every Acme app.
+export const Button = forwardRef(function Button(props: ButtonProps) {
+  const classes = "px-4 py-2 rounded outline-none";
+
+  return (
+    <button className={classes} onClick={props.onClick}>
+      {props.label}
+    </button>
+  );
+});
+`
+
+var wipButton = strings.NewReplacer(
+	"  onClick: () => void;\n", "  onClick: () => void;\n  disabled?: boolean;\n",
+	"rounded outline-none", "rounded focus-visible:ring-2",
+	"onClick={props.onClick}", "disabled={props.disabled} onClick={props.onClick}",
+).Replace(button)
+
 func buildShowcase(t *testing.T) string {
-	isolateGit(t)
+	gittest.Isolate(t)
 	dir := t.TempDir()
 	root := filepath.Join(dir, "acme")
 	os.Mkdir(root, 0o755)
@@ -54,11 +83,17 @@ func buildShowcase(t *testing.T) string {
 
 		run(t, dir, "init", "-q", "--bare", "-b", "main", origin)
 		run(t, dir, "clone", "-q", origin, upstream)
-		commit(t, upstream, "README.md")
+		gittest.Commit(t, upstream, "README.md")
+		if s.readme != "" {
+			os.MkdirAll(filepath.Join(upstream, "src", "components"), 0o755)
+			os.WriteFile(filepath.Join(upstream, "src", "components", "Button.tsx"), []byte(button), 0o644)
+			run(t, upstream, "add", ".")
+			run(t, upstream, "commit", "-q", "-m", "Add button")
+		}
 		run(t, upstream, "push", "-q", "origin", "main")
 		for _, b := range s.branches {
 			run(t, upstream, "checkout", "-q", "-b", b, "main")
-			commit(t, upstream, strings.ReplaceAll(b, "/", "-"))
+			gittest.Commit(t, upstream, strings.ReplaceAll(b, "/", "-"))
 			run(t, upstream, "push", "-q", "origin", b)
 		}
 		run(t, dir, "clone", "-q", origin, clone)
@@ -70,11 +105,11 @@ func buildShowcase(t *testing.T) string {
 		}
 		for i := range s.behind {
 			run(t, upstream, "checkout", "-q", s.checkout)
-			commit(t, upstream, "upstream-"+string(rune('a'+i)))
+			gittest.Commit(t, upstream, "upstream-"+string(rune('a'+i)))
 			run(t, upstream, "push", "-q", "origin", s.checkout)
 		}
 		for i := range s.ahead {
-			commit(t, clone, "local-"+string(rune('a'+i)))
+			gittest.Commit(t, clone, "local-"+string(rune('a'+i)))
 		}
 		run(t, clone, "fetch", "-q")
 		for i := range s.changes {
@@ -82,17 +117,19 @@ func buildShowcase(t *testing.T) string {
 		}
 		if s.readme != "" {
 			os.WriteFile(filepath.Join(clone, "README.md"), []byte(s.readme), 0o644)
+			os.WriteFile(filepath.Join(clone, "src", "components", "Button.tsx"), []byte(wipButton), 0o644)
 		}
 	}
 	return root
 }
 
 func newShowcaseModel(t *testing.T, root string) tea.Model {
-	var repos []repoView
-	for _, r := range FindRepos(root) {
-		repos = append(repos, repoView{repo: r})
+	t.Helper()
+	repos, err := workspace.Load(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var m tea.Model = model{root: filepath.Join(os.Getenv("HOME"), "code", "acme"), repos: repos}
+	var m tea.Model = newModel(filepath.Join(os.Getenv("HOME"), "code", "acme"), repos)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
 	return drive(m, m.(model).refresh())
 }
@@ -101,19 +138,22 @@ func TestScreenshots(t *testing.T) {
 	if _, err := exec.LookPath("freeze"); err != nil {
 		t.Skip("freeze is not installed")
 	}
+	old := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	lipgloss.SetHasDarkBackground(true)
 	root := buildShowcase(t)
 
 	shots := map[string]tea.Model{
-		"overview":   press(newShowcaseModel(t, root), "F", "j", "j", "j", "j", "p", "k", "k", "k", "k"),
-		"branches":   press(newShowcaseModel(t, root), "enter", "down"),
-		"search":     press(newShowcaseModel(t, root), "/", "s", "e", "r", "v", "i", "c", "e"),
-		"diff":       press(newShowcaseModel(t, root), "j", "j", "d", "enter"),
-		"diff-split": press(newShowcaseModel(t, root), "j", "j", "d", "enter", "s"),
+		"overview":     press(newShowcaseModel(t, root), "F", "j", "j", "j", "j", "p", "k", "k", "k", "k"),
+		"branches":     press(newShowcaseModel(t, root), "enter", "down"),
+		"search":       press(newShowcaseModel(t, root), "/", "s", "e", "r", "v", "i", "c", "e"),
+		"diff":         press(newShowcaseModel(t, root), "j", "j", "d", "j", "j", "j", "j"),
+		"diff-light":   press(newShowcaseModel(t, root), "j", "j", "d", "j", "j", "j", "j", "t"),
+		"diff-unified": press(newShowcaseModel(t, root), "j", "j", "d", "j", "j", "j", "j", "s"),
 	}
 
-	out := filepath.Join("docs", "screenshots")
+	out := filepath.Join("..", "..", "docs", "screenshots")
 	os.MkdirAll(out, 0o755)
 	for name, m := range shots {
 		ansi := filepath.Join(t.TempDir(), name+".ansi")
