@@ -6,13 +6,14 @@ A terminal UI for keeping an eye on a folder full of git repos. See every repo's
 
 ## Features
 
-- **One view of every repo** in a folder, plus any others you list in a `.repotui.conf`: branch, ahead/behind its upstream, number of changed files.
+- **One view of every repo** in a folder, plus any others you list in a `.repotui.conf`: branch, ahead/behind its upstream, number of changed files and when it was last committed to. Sort by name or by last commit.
 - **Live**: re-reads every repo every 3 seconds, so changes made in your editor or another terminal show up on their own.
 - **Switch branches** from a filterable picker that includes branches that only exist on the remote.
 - **Pull, fetch, stash and jump to master/main** for one repo or all of them at once.
-- **Diff view**: a sidebar of a repo's changed files next to the selected one's diff, in GitHub's dark or light colours.
+- **Diff view**: a sidebar of a repo's changed files next to the selected one's diff, in GitHub's dark or light colours. Stage files and commit them, or open one in your editor at the line you're reading.
 - **Search** repos by name or branch, vi-style, and run the "all" actions on just the matches.
-- **Activity panel** with the result of each action, including git's own error message when something fails.
+- **Activity panel** with the result of each action, including git's own error message when something fails. Each result also shows on its repo's row for a few seconds.
+- **Remembers** your theme, layout, file list width, sort order and the repo you had selected.
 
 ## Install
 
@@ -71,10 +72,15 @@ client = ~/some/other/place/api-client
 | `z` | Open the selected repo's stashes |
 | `n` | Create a new branch in the selected repo |
 | `d` | Open the diff view for the selected repo |
+| `y` | Copy the selected repo's branch name |
+| `o` | Sort by name or by last commit |
 | `r` | Refresh now |
+| `?` | Show every key |
 | `q` | Quit |
 
 While a search is active, the "all" keys (`P`, `F`, `M`, `S`) only act on the repos that match.
+
+A detached HEAD shows the commit it's on, and a merge, rebase, cherry-pick, revert or bisect left half done is named next to the branch. Files with merge conflicts are counted in red.
 
 ### Switching branches
 
@@ -95,11 +101,18 @@ Press `d` on a repo with changes. Its changed files are listed on the left, grou
 | `n` / `p` | Next or previous file, from either side |
 | `space` / `b` | Page down or up |
 | `g` / `G` | Top or bottom of the diff |
+| `a` | Stage the file, or unstage it if it's all staged already |
+| `c` | Commit the staged files, with a one-line message |
+| `e` | Open the file in `$VISUAL` or `$EDITOR` at the line on screen |
+| `y` | Copy the file's path |
 | `<` / `>` | Make the file list narrower or wider (`=` puts it back) |
 | `s` | Switch between side by side (the default) and unified |
 | `t` | Switch between the GitHub dark and GitHub light themes |
 | `r` | Reload the files and the diff |
+| `?` | Show every key |
 | `esc` | Back |
+
+In the file list, `●` marks a staged file and `◐` one that is only partly staged. Committing runs your git hooks as usual.
 
 You can also use the mouse: click a file to open it, click the diff to scroll it with the keys, drag the edge between the two to resize them, and use the wheel over either side. To select text in the diff view, hold your terminal's bypass key while dragging (usually `shift`, or `option` in iTerm2 and `fn` in Terminal).
 
@@ -134,8 +147,10 @@ While looking through a stash, `a` applies just the selected file and `A` applie
 - **Fetch** prunes branches that were deleted on the remote.
 - **Stash** includes untracked files and labels each stash `repotui <date time>`, so you can find it in `git stash list`.
 - **master/main** uses the remote's default branch, falling back to a local `master` or `main`.
-- Any git command that takes longer than 60 seconds is stopped and reported as timed out.
-- git never prompts for credentials; a command that needs them fails instead of hanging.
+- Any git command that takes longer than 60 seconds is stopped and reported as timed out, or 15 seconds for one that only reads the repo.
+- git never prompts for credentials, and ssh never asks for a passphrase or about an unknown host; a command that needs them fails instead of hanging.
+- The background refresh takes no locks, so it never gets in the way of git commands you run yourself. At most 8 repos are read at once, and at most 6 pulls or fetches run at once.
+- Your choices are saved in `repotui/state.json` in your config folder (`~/Library/Application Support` on macOS, `~/.config` on Linux).
 
 ## Development
 

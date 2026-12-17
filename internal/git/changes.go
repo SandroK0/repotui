@@ -7,14 +7,16 @@ import (
 	"strings"
 )
 
-// Change is one file that differs from HEAD. Code is M, A, D, R or ? (untracked); OldPath is set for renames.
-// Added and Deleted count lines; Binary is set when git can't count them.
+// Change is one file that differs from HEAD. Code is M, A, D, R, U (merge conflict) or ? (untracked); OldPath is set
+// for renames. Added and Deleted count lines; Binary is set when git can't count them. Staged and Unstaged say where
+// its edits are, for a change in the working folder: a file can have both.
 type Change struct {
-	Path           string
-	OldPath        string
-	Code           string
-	Added, Deleted int
-	Binary         bool
+	Path             string
+	OldPath          string
+	Code             string
+	Added, Deleted   int
+	Binary           bool
+	Staged, Unstaged bool
 }
 
 // FileDiff is one file's change: git's unified diff of it, and the whole file on either side. Before and After are empty
@@ -30,7 +32,7 @@ const maxContent = 512 << 10
 
 // Changes lists every file that differs from HEAD, staged or not, including each untracked file.
 func (r Repo) Changes() ([]Change, error) {
-	out, err := r.gitRaw("status", "--porcelain=v1", "-z", "--untracked-files=all")
+	out, err := r.read("status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
 		return nil, err
 	}
@@ -42,10 +44,13 @@ func (r Repo) Changes() ([]Change, error) {
 			continue
 		}
 		x, y, path := f[0], f[1], f[3:]
-		c := Change{Path: path}
+		c := Change{Path: path, Staged: x != ' ' && x != '?', Unstaged: y != ' ' && y != '?'}
 		switch {
 		case x == '?':
 			c.Code = "?"
+		case x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D'):
+			c.Code = "U"
+			c.Staged, c.Unstaged = false, true
 		case x == 'R' || y == 'R':
 			c.Code = "R"
 			if i+1 < len(fields) {
@@ -104,7 +109,7 @@ func (r Repo) countLines(list []Change) error {
 // numstat returns line counts for every file that differs between two commits, or between one and the working folder,
 // keyed by its current path.
 func (r Repo) numstat(revs ...string) (map[string]lineStat, error) {
-	out, err := r.gitRaw(append([]string{"diff", "--numstat", "-z", "--no-ext-diff", "-M"}, revs...)...)
+	out, err := r.read(append([]string{"diff", "--numstat", "-z", "--no-ext-diff", "-M"}, revs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +156,7 @@ func (r Repo) untrackedLines(path string) (lines []string, binary bool, err erro
 
 // diffBase is HEAD, or the empty tree when the repo has no commits yet.
 func (r Repo) diffBase() string {
-	if _, err := r.git("rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+	if _, err := r.read("rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
 		return emptyTree
 	}
 	return "HEAD"
@@ -232,4 +237,34 @@ func (r Repo) patch(c Change) ([]string, error) {
 		return []string{"No differences"}, nil
 	}
 	return strings.Split(out, "\n"), nil
+}
+
+// paths is every path a change touches: both sides of a rename.
+func (c Change) paths() []string {
+	if c.OldPath != "" {
+		return []string{c.OldPath, c.Path}
+	}
+	return []string{c.Path}
+}
+
+// Stage adds all of a change's edits to the next commit.
+func (r Repo) Stage(c Change) error {
+	_, err := r.git(append([]string{"add", "--all", "--"}, c.paths()...)...)
+	return err
+}
+
+// Unstage takes a change out of the next commit and leaves its edits in the folder.
+func (r Repo) Unstage(c Change) error {
+	if r.diffBase() == emptyTree {
+		_, err := r.git(append([]string{"rm", "--cached", "--quiet", "-r", "--"}, c.paths()...)...)
+		return err
+	}
+	_, err := r.git(append([]string{"reset", "--quiet", "HEAD", "--"}, c.paths()...)...)
+	return err
+}
+
+// Commit commits what is staged, with a one-line message.
+func (r Repo) Commit(message string) error {
+	_, err := r.git("commit", "--quiet", "-m", message)
+	return err
 }

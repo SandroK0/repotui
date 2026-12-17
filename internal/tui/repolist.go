@@ -3,7 +3,10 @@ package tui
 import (
 	"fmt"
 	"os"
+	"slices"
+	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -29,7 +32,14 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.search = ""
 		return m, nil
 	case "r":
-		return m, m.refresh()
+		cmd := m.refresh()
+		return m, cmd
+	case "?":
+		m.help = true
+		return m, nil
+	case "o":
+		m.recent = !m.recent
+		return m, nil
 	}
 	if !m.matches(v) {
 		return m, nil
@@ -43,11 +53,18 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, loadBranches(m.cursor, v.repo)
 	case "z":
 		return m, loadStashes(m.cursor, v.repo)
+	case "y":
+		switch {
+		case v.status.Branch != "":
+			return m, copyText("branch "+v.status.Branch, v.status.Branch)
+		case v.status.Commit != "":
+			return m, copyText("commit "+shortHash(v.status.Commit), v.status.Commit)
+		}
 	case "n":
 		m.mode, m.newBranch = modeNewBranch, ""
 	case "d":
 		if v.status.Changes == 0 {
-			m.addLog(v.repo.Name, "no changes", false)
+			m.addLog(v.repo.Name, "no changes to diff, the working folder is clean", false)
 			return m, nil
 		}
 		return m, loadChanges(m.cursor, v.repo, modeList)
@@ -73,7 +90,7 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.start(m.cursor, checkoutDefault)
 	case "s":
 		if v.status.Changes == 0 {
-			m.addLog(v.repo.Name, "nothing to stash", false)
+			m.addLog(v.repo.Name, "nothing to stash, the working folder is clean", false)
 			return m, nil
 		}
 		return m, m.start(m.cursor, stash)
@@ -105,10 +122,26 @@ func (m model) matches(v repoRow) bool {
 	return strings.Contains(strings.ToLower(v.repo.Name), q) || strings.Contains(strings.ToLower(v.status.Branch), q)
 }
 
+// order is the repos' indexes in the order they are shown: by name, or by newest commit first.
+func (m model) order() []int {
+	idx := make([]int, len(m.repos))
+	for i := range idx {
+		idx[i] = i
+	}
+	if m.recent {
+		sort.SliceStable(idx, func(a, b int) bool {
+			return m.repos[idx[a]].committed.After(m.repos[idx[b]].committed)
+		})
+	}
+	return idx
+}
+
 func (m *model) moveCursor(dir int) {
-	for i := m.cursor + dir; i >= 0 && i < len(m.repos); i += dir {
-		if m.matches(m.repos[i]) {
-			m.cursor = i
+	order := m.order()
+	at := slices.Index(order, m.cursor)
+	for i := at + dir; i >= 0 && i < len(order); i += dir {
+		if m.matches(m.repos[order[i]]) {
+			m.cursor = order[i]
 			return
 		}
 	}
@@ -118,13 +151,40 @@ func (m *model) fixCursor() {
 	if m.matches(m.repos[m.cursor]) {
 		return
 	}
-	for i, v := range m.repos {
-		if m.matches(v) {
+	for _, i := range m.order() {
+		if m.matches(m.repos[i]) {
 			m.cursor = i
 			return
 		}
 	}
 }
+
+func shortHash(h string) string {
+	return h[:min(7, len(h))]
+}
+
+// age says how long ago t was, in a few characters.
+func age(t, now time.Time) string {
+	d := now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 14*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	case d < 60*24*time.Hour:
+		return fmt.Sprintf("%dw ago", int(d.Hours()/24/7))
+	case d < 365*24*time.Hour:
+		return fmt.Sprintf("%dmo ago", int(d.Hours()/24/30))
+	}
+	return fmt.Sprintf("%dy ago", int(d.Hours()/24/365))
+}
+
+// flashFor is how long a finished action's result stays spelled out on its row.
+const flashFor = 4 * time.Second
 
 func tildify(p string) string {
 	if home := os.Getenv("HOME"); home != "" && strings.HasPrefix(p, home) {
@@ -163,29 +223,103 @@ func changesCell(s git.Status) string {
 		return dimStyle.Render("clean")
 	}
 	cell := warnStyle.Render(fmt.Sprintf("● %d", s.Changes))
+	if s.Conflicts > 0 {
+		cell = errStyle.Render(fmt.Sprintf("● %d, %d conflicted", s.Changes, s.Conflicts))
+	}
 	if counts := lineCounts(s.Added, s.Deleted); counts != "" {
 		cell += " " + counts
 	}
 	return cell
 }
 
+// lastCell is the table's COMMITTED column: how long ago HEAD was committed.
+func lastCell(v repoRow, now time.Time) string {
+	switch {
+	case v.statusErr != nil:
+		return dimStyle.Render("–")
+	case v.committed.IsZero() && v.status.Branch != "" && v.status.Commit == "":
+		return dimStyle.Render("no commits")
+	case v.committed.IsZero():
+		return ""
+	}
+	return dimStyle.Render(age(v.committed, now))
+}
+
+// branchCell is the table's BRANCH column: the branch, or the commit when HEAD is detached, and any operation left
+// half done.
+func branchCell(s git.Status, w int) string {
+	var cell string
+	switch {
+	case s.Detached():
+		cell = warnStyle.Render("detached at " + shortHash(s.Commit))
+	case s.Branch == "master" || s.Branch == "main":
+		cell = mainStyle.Render(s.Branch)
+	default:
+		cell = branchStyle.Render(s.Branch)
+	}
+	if s.State != "" {
+		cell += errStyle.Render(" · " + s.State)
+	}
+	return truncate(cell, w)
+}
+
+// statusCell is the last column: a spinner while an action runs, then its result, spelled out for a moment.
+func (m model) statusCell(v repoRow, now time.Time) string {
+	recent := now.Sub(v.doneAt) < flashFor
+	switch {
+	case v.busy:
+		return accentStyle.Render(spinner[m.frame%len(spinner)])
+	case v.statusErr != nil:
+		return errStyle.Render("✗")
+	case v.failed && recent:
+		return errStyle.Render("✗ " + v.label + " failed")
+	case v.failed:
+		return errStyle.Render("✗")
+	case v.msg != "" && recent:
+		return okStyle.Render("✓ " + v.label)
+	case v.msg != "":
+		return okStyle.Render("✓")
+	}
+	return ""
+}
+
 func (m model) table(inner int) string {
-	const syncW, stW = 9, 1
-	nameW, chgW := len("REPO"), len("CHANGES")
+	const syncW = 9
+	now := time.Now()
+	nameW, chgW, lastW := len("REPO"), len("CHANGES"), len("COMMITTED")
 	for _, v := range m.repos {
 		nameW = max(nameW, len(v.repo.Name))
 		chgW = max(chgW, lipgloss.Width(changesCell(v.status)))
+		lastW = max(lastW, lipgloss.Width(lastCell(v, now)))
 	}
-	branchW := max(12, inner-nameW-syncW-chgW-stW-10)
+	// The result column takes what is left over, up to a point, once the branch has room.
+	stW := 12
+	branchW := inner - 2 - nameW - 2 - syncW - 2 - chgW - 2 - lastW - 2 - stW
+	if branchW < 14 {
+		// Drop the commit age before squeezing the branch.
+		branchW += lastW + 2
+		lastW = 0
+	}
+	if branchW < 14 {
+		stW = max(1, stW-(14-branchW))
+		branchW = inner - 2 - nameW - 2 - syncW - 2 - chgW - 2 - stW
+	}
+	branchW = max(8, branchW)
 
-	rows := []string{
-		"  " + pad(headerStyle.Render("REPO"), nameW) + "  " + pad(headerStyle.Render("BRANCH"), branchW) + "  " +
-			pad(headerStyle.Render("SYNC"), syncW) + "  " + pad(headerStyle.Render("CHANGES"), chgW),
-		dimStyle.Render(strings.Repeat("─", inner)),
+	head := "  " + pad(headerStyle.Render("REPO"), nameW) + "  " + pad(headerStyle.Render("BRANCH"), branchW) + "  " +
+		pad(headerStyle.Render("SYNC"), syncW) + "  " + pad(headerStyle.Render("CHANGES"), chgW)
+	if lastW > 0 {
+		title := "COMMITTED"
+		if m.recent {
+			title += " ↓"
+		}
+		head += "  " + pad(headerStyle.Render(truncate(title, lastW)), lastW)
 	}
+	rows := []string{head, dimStyle.Render(strings.Repeat("─", inner))}
 
 	shown := 0
-	for i, v := range m.repos {
+	for _, i := range m.order() {
+		v := m.repos[i]
 		if !m.matches(v) {
 			continue
 		}
@@ -200,11 +334,7 @@ func (m model) table(inner int) string {
 			name = lipgloss.NewStyle().Bold(true).Render(v.repo.Name)
 		}
 
-		bs := branchStyle
-		if s.Branch == "master" || s.Branch == "main" {
-			bs = mainStyle
-		}
-		br := bs.Render(truncate(s.Branch, branchW))
+		br := branchCell(s, branchW)
 
 		sync := dimStyle.Render("local")
 		if s.HasUpstream {
@@ -226,17 +356,12 @@ func (m model) table(inner int) string {
 			br, sync, chg = errStyle.Render(truncate(v.statusErr.Error(), branchW)), dimStyle.Render("–"), dimStyle.Render("–")
 		}
 
-		status := " "
-		switch {
-		case v.busy:
-			status = accentStyle.Render(spinner[m.frame%len(spinner)])
-		case v.failed, v.statusErr != nil:
-			status = errStyle.Render("✗")
-		case v.msg != "":
-			status = okStyle.Render("✓")
+		row := marker + pad(name, nameW) + "  " + pad(br, branchW) + "  " + pad(sync, syncW) + "  " + pad(chg, chgW)
+		if lastW > 0 {
+			row += "  " + pad(lastCell(v, now), lastW)
 		}
-
-		rows = append(rows, marker+pad(name, nameW)+"  "+pad(br, branchW)+"  "+pad(sync, syncW)+"  "+pad(chg, chgW)+"  "+status)
+		row += "  " + truncate(m.statusCell(v, now), stW)
+		rows = append(rows, truncate(row, inner))
 	}
 	if shown == 0 {
 		rows = append(rows, dimStyle.Render("  no repos match “"+m.search+"”"))

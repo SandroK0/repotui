@@ -1,7 +1,9 @@
 package git
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,8 +37,124 @@ func TestStatusOfFreshClone(t *testing.T) {
 
 	s := status(t, repo)
 
-	if s != (Status{Branch: "main", HasUpstream: true}) {
+	head := run(t, repo.Path, "rev-parse", "HEAD")
+	if s != (Status{Branch: "main", Commit: head, HasUpstream: true}) {
 		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestStatusOfDetachedHead(t *testing.T) {
+	_, repo := setup(t)
+	run(t, repo.Path, "checkout", "-q", "--detach")
+
+	s := status(t, repo)
+
+	if !s.Detached() || s.Branch != "" || s.Commit == "" {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestStatusOfRepoWithoutCommits(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "-q", "-b", "main")
+	repo := Repo{Name: "empty", Path: dir}
+
+	s := status(t, repo)
+	at, err := repo.CommitTime()
+
+	if s.Branch != "main" || s.Commit != "" || s.Detached() || err != nil || !at.IsZero() {
+		t.Fatalf("status %+v, commit time %v, %v", s, at, err)
+	}
+}
+
+func TestStatusOfMergeWithConflicts(t *testing.T) {
+	_, repo := setup(t)
+	run(t, repo.Path, "checkout", "-q", "-b", "side")
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("side"), 0o644)
+	run(t, repo.Path, "commit", "-q", "-am", "side")
+	run(t, repo.Path, "checkout", "-q", "main")
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("main"), 0o644)
+	run(t, repo.Path, "commit", "-q", "-am", "main")
+	cmd := exec.Command("git", "merge", "side")
+	cmd.Dir = repo.Path
+	cmd.Run() // fails on the conflict, as intended
+
+	s := status(t, repo)
+	list, err := repo.Changes()
+
+	if s.State != "merging" || s.Conflicts != 1 || s.Changes != 1 || err != nil || len(list) != 1 || list[0].Code != "U" {
+		t.Fatalf("status %+v, changes %+v, %v", s, list, err)
+	}
+}
+
+func TestCommitTimeIsHeads(t *testing.T) {
+	_, repo := setup(t)
+	want := run(t, repo.Path, "log", "-1", "--format=%ct")
+
+	at, err := repo.CommitTime()
+
+	if err != nil || fmt.Sprint(at.Unix()) != want {
+		t.Fatalf("got %v, %v; want %s", at.Unix(), err, want)
+	}
+}
+
+func TestStageUnstageAndCommit(t *testing.T) {
+	_, repo := setup(t)
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("edited"), 0o644)
+	os.WriteFile(filepath.Join(repo.Path, "new"), []byte("new"), 0o644)
+	changes := func() map[string]Change {
+		t.Helper()
+		list, err := repo.Changes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		byPath := map[string]Change{}
+		for _, c := range list {
+			byPath[c.Path] = c
+		}
+		return byPath
+	}
+
+	for _, c := range changes() {
+		if err := repo.Stage(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := changes()
+	if !got["readme"].Staged || got["readme"].Unstaged || got["new"].Code != "A" || !got["new"].Staged {
+		t.Fatalf("after staging: %+v", got)
+	}
+
+	if err := repo.Unstage(got["new"]); err != nil {
+		t.Fatal(err)
+	}
+	if got := changes(); got["new"].Code != "?" || got["new"].Staged {
+		t.Fatalf("after unstaging new: %+v", got)
+	}
+
+	if err := repo.Commit("edit readme"); err != nil {
+		t.Fatal(err)
+	}
+	got = changes()
+	if _, left := got["readme"]; left || len(got) != 1 || run(t, repo.Path, "log", "-1", "--format=%s") != "edit readme" {
+		t.Fatalf("after commit: %+v", got)
+	}
+}
+
+func TestUnstageBeforeFirstCommit(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(dir, "a"), []byte("a"), 0o644)
+	run(t, dir, "add", "a")
+	repo := Repo{Name: "empty", Path: dir}
+
+	if err := repo.Unstage(Change{Path: "a", Code: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := repo.Changes(); err != nil || len(list) != 1 || list[0].Code != "?" {
+		t.Fatalf("got %+v, %v", list, err)
 	}
 }
 
@@ -211,10 +329,10 @@ func TestChangesListsEachKindOfChange(t *testing.T) {
 	}
 
 	want := map[string]Change{
-		"readme":        {Path: "readme", Code: "M", Added: 1, Deleted: 1},
-		"gone":          {Path: "gone", Code: "D", Deleted: 1},
-		"renamed":       {Path: "renamed", OldPath: "old", Code: "R"},
-		"staged":        {Path: "staged", Code: "A", Added: 1},
+		"readme":        {Path: "readme", Code: "M", Added: 1, Deleted: 1, Unstaged: true},
+		"gone":          {Path: "gone", Code: "D", Deleted: 1, Unstaged: true},
+		"renamed":       {Path: "renamed", OldPath: "old", Code: "R", Staged: true},
+		"staged":        {Path: "staged", Code: "A", Added: 1, Staged: true},
 		"dir/untracked": {Path: "dir/untracked", Code: "?", Added: 1},
 	}
 	if len(got) != len(want) {
@@ -241,7 +359,7 @@ func TestChangesCountLinesAcrossStagedAndUnstagedEdits(t *testing.T) {
 	}
 
 	want := map[string]Change{
-		"readme": {Path: "readme", Code: "M", Added: 3, Deleted: 1},
+		"readme": {Path: "readme", Code: "M", Added: 3, Deleted: 1, Staged: true, Unstaged: true},
 		"new":    {Path: "new", Code: "?", Added: 3},
 		"blob":   {Path: "blob", Code: "?", Binary: true},
 	}

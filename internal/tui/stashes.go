@@ -54,6 +54,8 @@ func (m model) updateStashes(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "q", "left", "h":
 		m.mode = modeList
+	case "?":
+		m.help = true
 	case "up", "k":
 		p.cursor = max(0, p.cursor-1)
 	case "down", "j":

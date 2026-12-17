@@ -44,7 +44,7 @@ func changeCode(code string) string {
 	switch code {
 	case "A", "?":
 		return addStyle.Render(code)
-	case "D":
+	case "D", "U":
 		return delStyle.Render(code)
 	case "R":
 		return renameStyle.Render(code)

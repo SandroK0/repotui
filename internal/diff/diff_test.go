@@ -105,3 +105,38 @@ func TestSideBySidePairsRemovedWithAddedLines(t *testing.T) {
 		}
 	}
 }
+
+func TestFileLineIsTheChangedFilesLine(t *testing.T) {
+	d := New(git.FileDiff{Patch: []string{"@@ -10,3 +20,3 @@", " a", "-b", "+c", " d"}})
+
+	for _, tc := range []struct {
+		pos    int
+		layout Layout
+		want   int
+	}{
+		{0, Unified, 20}, // the hunk header goes to the line after it
+		{1, Unified, 20},
+		{2, Unified, 21}, // a removed line goes to the line that replaced it
+		{4, Unified, 22},
+		{2, SideBySide, 21},
+		{99, Unified, 22},
+	} {
+		if got := d.FileLine(tc.pos, tc.layout); got != tc.want {
+			t.Errorf("line %d of %v: %d, want %d", tc.pos, tc.layout, got, tc.want)
+		}
+	}
+}
+
+func TestPlainDiffHasNoSyntax(t *testing.T) {
+	f := git.FileDiff{Path: "a.go", After: "package a\n", Patch: []string{"@@ -0,0 +1 @@", "+package a"}}
+
+	if got := Plain(f).lines[1].tokens; got != nil {
+		t.Fatalf("tokens %+v", got)
+	}
+	if got := New(f).lines[1].tokens; got == nil {
+		t.Fatal("New should highlight")
+	}
+	if Slow(f) || !Slow(git.FileDiff{After: strings.Repeat("x", 200<<10)}) {
+		t.Fatal("Slow is wrong about file size")
+	}
+}

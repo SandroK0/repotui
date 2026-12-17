@@ -42,8 +42,11 @@ type review struct {
 	diff  diff.Diff
 	top   int // first diff line on screen
 
-	notice    string // result of the last file applied from a stash
+	notice    string // result of the last thing done here, until the next key
 	noticeErr bool
+
+	committing bool   // the commit message is being typed
+	message    string // of the commit
 
 	dragging bool // the sidebar's edge is being dragged
 
@@ -62,10 +65,12 @@ type changesMsg struct {
 	err    error
 }
 
+// diffMsg is a file's diff. raw is set when it came plain, to be highlighted next.
 type diffMsg struct {
 	source changeSource
 	change git.Change
 	diff   diff.Diff
+	raw    *git.FileDiff
 }
 
 func loadChanges(idx int, source changeSource, from mode) tea.Cmd {
@@ -81,6 +86,15 @@ func loadDiff(source changeSource, c git.Change) tea.Cmd {
 		if err != nil {
 			return diffMsg{source: source, change: c, diff: diff.Message("Could not read the diff: " + err.Error())}
 		}
+		if diff.Slow(d) {
+			return diffMsg{source: source, change: c, diff: diff.Plain(d), raw: &d}
+		}
+		return diffMsg{source: source, change: c, diff: diff.New(d)}
+	}
+}
+
+func highlightDiff(source changeSource, c git.Change, d git.FileDiff) tea.Cmd {
+	return func() tea.Msg {
 		return diffMsg{source: source, change: c, diff: diff.New(d)}
 	}
 }
@@ -147,17 +161,33 @@ func (v review) selectFile(i int) (review, tea.Cmd) {
 	return v, v.loadSelected()
 }
 
-// show displays a loaded diff, keeping the scroll position when it is a reload of the file on screen.
-func (v review) show(msg diffMsg) review {
+// show displays a loaded diff, keeping the scroll position when it is a reload of the file on screen. A big file
+// comes plain first, and is highlighted after.
+func (v review) show(msg diffMsg) (review, tea.Cmd) {
 	// Ignore a late reply for a file the user has already moved off.
 	if msg.source != v.source || msg.change.Path != v.file().Path {
-		return v
+		return v, nil
 	}
 	if msg.change.Path != v.shown.Path {
 		v.top = 0
 	}
 	v.shown, v.diff = msg.change, msg.diff
-	return v.clampScroll()
+	var cmd tea.Cmd
+	if msg.raw != nil {
+		cmd = highlightDiff(msg.source, msg.change, *msg.raw)
+	}
+	return v.clampScroll(), cmd
+}
+
+// staged counts the files with staged edits.
+func (v review) staged() int {
+	n := 0
+	for _, c := range v.files {
+		if c.Staged {
+			n++
+		}
+	}
+	return n
 }
 
 func (v review) resize(w, h int) review {
@@ -187,25 +217,32 @@ func (v review) diffHeight() int {
 
 func (v review) help() string {
 	w := v.width
-	layout := "side by side"
-	if v.layout == diff.SideBySide {
-		layout = "unified"
+	if v.committing {
+		n := v.staged()
+		what := fmt.Sprintf("Commit %d staged files", n)
+		if n == 1 {
+			what = "Commit 1 staged file"
+		}
+		prompt := accentStyle.Render(what+" › ") + truncate(diff.Printable(v.message), w-lipgloss.Width(what)-8) + accentStyle.Render("█")
+		return " " + prompt + "\n" + helpLine(w, "enter", "commit", "esc", "cancel")
 	}
 	keys := []string{"↑↓/jk", "switch file", "enter", "scroll diff"}
 	if v.inDiff {
-		keys = []string{"↑↓/jk", "scroll", "n/p", "next/prev file"}
+		keys = []string{"↑↓/jk", "scroll", "n/p", "next/prev file", "space/b", "page"}
 	}
 	if _, ok := v.stash(); ok {
 		keys = append(keys, "a", "apply file", "A", "apply all")
+	} else {
+		keys = append(keys, "a", "stage", "c", "commit")
 	}
-	keys = append(keys, "space/b", "page", "g/G", "top/bottom", "</>", "sidebar", "s", layout, "t", diff.Themes[(v.theme+1)%len(diff.Themes)].Name, "r", "reload")
+	keys = append(keys, "e", "edit", "s", "layout", "?", "all keys")
 	if v.inDiff {
 		keys = append(keys, "esc", "files")
 	} else {
 		keys = append(keys, "esc", "back")
 	}
 	help := helpLine(w, keys...)
-	if _, ok := v.stash(); ok && v.notice != "" {
+	if v.notice != "" {
 		style := okStyle
 		if v.noticeErr {
 			style = errStyle
@@ -448,13 +485,22 @@ func (v review) sidebar(w, rows int) []string {
 		c := v.files[i]
 		_, name := path.Split(diff.Printable(c.Path))
 		counts := changeCounts(c)
-		nameW := max(1, w-5-lipgloss.Width(counts))
+		nameW := max(1, w-6-lipgloss.Width(counts))
 		name = pad(ansi.Truncate(name, nameW, "…"), nameW)
 		marker := "  "
 		if i == v.selected {
 			marker, name = accentStyle.Render("▌ "), accentStyle.Render(name)
 		}
-		list = append(list, marker+changeCode(c.Code)+" "+name+" "+counts)
+		staged := " "
+		if _, ok := v.stash(); !ok {
+			switch {
+			case c.Staged && c.Unstaged:
+				staged = warnStyle.Render("◐")
+			case c.Staged:
+				staged = okStyle.Render("●")
+			}
+		}
+		list = append(list, marker+changeCode(c.Code)+staged+" "+name+" "+counts)
 	}
 
 	out := append([]string{ansi.Truncate(title, w, "…")}, list...)

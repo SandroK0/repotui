@@ -3,9 +3,11 @@ package tui
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SandroK0/repotui/internal/diff"
 	"github.com/SandroK0/repotui/internal/git"
@@ -64,7 +66,9 @@ func newTestModel(t *testing.T, repos ...git.Repo) model {
 	t.Helper()
 	var m tea.Model = newModel(t.TempDir(), repos)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	return drive(m, m.(model).refresh()).(model)
+	mm := m.(model)
+	cmd := mm.refresh()
+	return drive(mm, cmd).(model)
 }
 
 func TestDiffKeyOnCleanRepoOnlyLogs(t *testing.T) {
@@ -72,7 +76,7 @@ func TestDiffKeyOnCleanRepoOnlyLogs(t *testing.T) {
 
 	m := press(newTestModel(t, repo), "d").(model)
 
-	if m.mode != modeList || len(m.log) != 1 || m.log[0].text != "no changes" {
+	if m.mode != modeList || len(m.log) != 1 || !strings.HasPrefix(m.log[0].text, "no changes") {
 		t.Fatalf("mode %v, log %+v", m.mode, m.log)
 	}
 }
@@ -126,7 +130,7 @@ func TestDiffViewFillsTheScreenExactly(t *testing.T) {
 	m := press(newTestModel(t, repo), "d")
 	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 101, Height: 30}, {Width: 200, Height: 50}} {
 		m, _ = m.Update(size)
-		for _, keys := range [][]string{nil, {"s"}, {"t"}, {"j"}, {"enter"}, {"esc", "s"}} {
+		for _, keys := range [][]string{nil, {"s"}, {"t"}, {"j"}, {"enter"}, {"c"}, {"a", "c", "x"}, {"esc", "s"}, {"?"}, {"x"}} {
 			m = press(m, keys...)
 			lines := strings.Split(m.View(), "\n")
 			if len(lines) != size.Height {
@@ -222,7 +226,9 @@ func TestRefreshKeepsDiffScrollPosition(t *testing.T) {
 	os.WriteFile(filepath.Join(repo.Path, "long"), []byte(strings.Join(lines, "\n")), 0o644)
 	m := press(newTestModel(t, repo), "d", "enter", "j", "j", "j")
 
-	m = drive(m, m.(model).refresh())
+	mm := m.(model)
+	cmd := mm.refresh()
+	m = drive(mm, cmd)
 
 	if got := m.(model); got.mode != modeDiff || got.review.top != 3 {
 		t.Fatalf("mode %v, scroll %d", got.mode, got.review.top)
@@ -377,5 +383,150 @@ func TestStashKeys(t *testing.T) {
 	}
 	if m = press(m, "z"); m.(model).mode != modeList || !strings.Contains(m.View(), "no stashes") {
 		t.Fatalf("z with no stashes:\n%s", m.View())
+	}
+}
+
+func TestNewFeaturesInTheRepoList(t *testing.T) {
+	gittest.Isolate(t)
+	dir := t.TempDir()
+	repoAt := func(name, date string) git.Repo {
+		path := filepath.Join(dir, name)
+		run(t, dir, "init", "-q", "-b", "main", path)
+		os.WriteFile(filepath.Join(path, "f"), []byte(name), 0o644)
+		run(t, path, "add", "f")
+		cmd := exec.Command("git", "commit", "-q", "-m", name)
+		cmd.Dir = path
+		cmd.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+date)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return git.Repo{Name: name, Path: path}
+	}
+	old, recent := repoAt("aaa-old", "2020-01-01T00:00:00"), repoAt("zzz-recent", time.Now().Add(-2*time.Hour).Format(time.RFC3339))
+	m := newTestModel(t, old, recent)
+
+	order := func() string {
+		view := m.View()
+		return fmt.Sprint(strings.Index(view, "aaa-old") < strings.Index(view, "zzz-recent"))
+	}
+	if !strings.Contains(m.View(), "COMMITTED") || !strings.Contains(m.View(), "2h ago") || order() != "true" {
+		t.Fatalf("by name:\n%s", m.View())
+	}
+	m = press(m, "o").(model)
+	if order() != "false" {
+		t.Fatalf("by last commit:\n%s", m.View())
+	}
+	// The cursor follows the order on screen: down from the top goes to the older repo.
+	m.cursor = 1
+	if m = press(m, "j").(model); m.cursor != 0 {
+		t.Fatalf("cursor %d after j from the newest", m.cursor)
+	}
+
+	var copied string
+	clipboard = func(s string) error { copied = s; return nil }
+	t.Cleanup(func() { clipboard = nil })
+	if m = press(m, "y").(model); copied != "main" || !strings.Contains(m.log[len(m.log)-1].text, "copied branch main") {
+		t.Fatalf("copied %q, log %+v", copied, m.log)
+	}
+
+	run(t, old.Path, "checkout", "-q", "--detach")
+	mm := m
+	cmd := mm.refresh()
+	m = drive(mm, cmd).(model)
+	if !strings.Contains(m.View(), "detached at") {
+		t.Fatalf("detached HEAD not shown:\n%s", m.View())
+	}
+
+	if m = press(m, "?").(model); !m.help || !strings.Contains(m.View(), "SELECTED REPO") {
+		t.Fatalf("help not shown:\n%s", m.View())
+	}
+	if m = press(m, "j").(model); m.help || m.cursor != 0 {
+		t.Fatalf("a key should only close the help: help %v, cursor %d", m.help, m.cursor)
+	}
+}
+
+func TestActionResultIsSpelledOutThenShrinks(t *testing.T) {
+	_, repo := setup(t)
+	m := press(newTestModel(t, repo), "f").(model)
+
+	if !strings.Contains(m.View(), "✓ fetch") {
+		t.Fatalf("no result on the row:\n%s", m.View())
+	}
+	m.repos[0].doneAt = time.Now().Add(-time.Minute)
+	if strings.Contains(m.View(), "✓ fetch") || !strings.Contains(m.View(), "✓") {
+		t.Fatalf("result should have shrunk:\n%s", m.View())
+	}
+}
+
+func TestStageAndCommitFromTheDiff(t *testing.T) {
+	_, repo := setup(t)
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("edited\n"), 0o644)
+	os.WriteFile(filepath.Join(repo.Path, "new"), []byte("new\n"), 0o644)
+	m := press(newTestModel(t, repo), "d").(model)
+
+	if m = press(m, "c").(model); m.review.committing || !strings.Contains(m.View(), "nothing staged") {
+		t.Fatalf("commit with nothing staged:\n%s", m.View())
+	}
+	m = press(m, "a").(model)
+	if !m.review.files[0].Staged || !strings.Contains(m.View(), "●") {
+		t.Fatalf("not staged: %+v\n%s", m.review.files, m.View())
+	}
+	m = press(m, "a", "a").(model)
+	if !m.review.files[0].Staged {
+		t.Fatalf("a twice should stage again: %+v", m.review.files)
+	}
+
+	m = press(m, "c", "f", "i", "x").(model)
+	if !strings.Contains(m.View(), "Commit 1 staged file › fix") {
+		t.Fatalf("no prompt:\n%s", m.View())
+	}
+	m = press(m, "enter").(model)
+	if got := run(t, repo.Path, "log", "-1", "--format=%s"); got != "fix" {
+		t.Fatalf("last commit %q", got)
+	}
+	if m.mode != modeDiff || len(m.review.files) != 1 || m.review.files[0].Path != "readme" {
+		t.Fatalf("mode %v, files %+v", m.mode, m.review.files)
+	}
+}
+
+func TestPrefsAreKept(t *testing.T) {
+	_, repo := setup(t)
+	other := git.Repo{Name: "other", Path: repo.Path}
+	m := newTestModel(t, repo, other)
+	m.review.theme, m.review.layout, m.review.sideW, m.recent, m.cursor = 1, diff.Unified, 30, true, 1
+	path := filepath.Join(t.TempDir(), "repotui", "state.json")
+
+	if err := m.prefs(prefs{}).save(path); err != nil {
+		t.Fatal(err)
+	}
+	got, themed := newModel(m.root, []git.Repo{repo, other}).withPrefs(loadPrefs(path))
+
+	if !themed || got.review.theme != 1 || got.review.layout != diff.Unified || got.review.sideW != 30 || !got.recent || got.cursor != 1 {
+		t.Fatalf("got theme %d, layout %v, sidebar %d, recent %v, cursor %d", got.review.theme, got.review.layout, got.review.sideW, got.recent, got.cursor)
+	}
+	if _, themed := newModel(m.root, nil).withPrefs(loadPrefs(filepath.Join(t.TempDir(), "none"))); themed {
+		t.Fatal("no saved prefs should leave the theme to the terminal")
+	}
+}
+
+func TestEditorCommands(t *testing.T) {
+	for editor, want := range map[string]string{
+		"":        "vi +12 /r/f",
+		"nvim":    "nvim +12 /r/f",
+		"code -w": "code -w --goto /r/f:12",
+		"zed":     "zed /r/f:12",
+	} {
+		t.Setenv("VISUAL", "")
+		t.Setenv("EDITOR", editor)
+		if got := strings.Join(editorCommand("/r/f", 12).Args, " "); got != want {
+			t.Errorf("EDITOR=%q: %q, want %q", editor, got, want)
+		}
+	}
+}
+
+func TestEmptyFolderExplainsWhatToDo(t *testing.T) {
+	m := newTestModel(t)
+	if view := m.View(); !strings.Contains(view, "No git repos in") || !strings.Contains(view, ".repotui.conf") {
+		t.Fatalf("view:\n%s", view)
 	}
 }

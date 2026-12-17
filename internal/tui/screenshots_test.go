@@ -131,7 +131,9 @@ func newShowcaseModel(t *testing.T, root string) tea.Model {
 	}
 	var m tea.Model = newModel(filepath.Join(os.Getenv("HOME"), "code", "acme"), repos)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
-	return drive(m, m.(model).refresh())
+	mm := m.(model)
+	cmd := mm.refresh()
+	return drive(mm, cmd)
 }
 
 func TestScreenshots(t *testing.T) {

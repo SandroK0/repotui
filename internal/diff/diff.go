@@ -28,9 +28,25 @@ type Diff struct {
 
 // New prepares a diff. Highlighting a big file takes a while, so keep it off the UI loop.
 func New(f git.FileDiff) Diff {
+	return build(f, true)
+}
+
+// Plain prepares a diff without syntax highlighting, which is quick even for a big file.
+func Plain(f git.FileDiff) Diff {
+	return build(f, false)
+}
+
+// Slow reports whether highlighting a file's diff takes long enough to be worth showing it plain first.
+func Slow(f git.FileDiff) bool {
+	return len(f.Before)+len(f.After) > 128<<10 || len(f.Patch) > 2000
+}
+
+func build(f git.FileDiff, syntax bool) Diff {
 	lines := parseDiff(f.Patch)
 	markChangedWords(lines)
-	addSyntax(lines, f)
+	if syntax {
+		addSyntax(lines, f)
+	}
 
 	d := Diff{lines: lines, rows: sideBySide(lines), numW: 3}
 	for _, l := range lines {
@@ -75,6 +91,25 @@ func (d Diff) Convert(pos int, from, to Layout) int {
 		}
 	}
 	return len(d.rows)
+}
+
+// FileLine is the line of the changed file shown at line pos of a layout, or the nearest one to it, counting from 1.
+func (d Diff) FileLine(pos int, layout Layout) int {
+	if layout == SideBySide {
+		pos = d.Convert(pos, SideBySide, Unified)
+	}
+	pos = max(0, min(pos, len(d.lines)-1))
+	for i := pos; i < len(d.lines); i++ {
+		if d.lines[i].new > 0 {
+			return d.lines[i].new
+		}
+	}
+	for i := min(pos, len(d.lines)-1); i >= 0; i-- {
+		if d.lines[i].new > 0 {
+			return d.lines[i].new
+		}
+	}
+	return 1
 }
 
 // Render draws the diff from line top down, as exactly h lines of exactly w columns.
