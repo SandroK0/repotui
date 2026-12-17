@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"path"
 	"sort"
@@ -40,7 +41,10 @@ type review struct {
 
 	shown git.Change // the file in diff; lags behind selected while the next one loads
 	diff  diff.Diff
-	top   int // first diff line on screen
+	print string // fingerprint of what diff was built from, to skip rebuilding it when nothing changed
+
+	watching bool // a refresh of the working folder is under way
+	top      int  // first diff line on screen
 
 	notice    string // result of the last thing done here, until the next key
 	noticeErr bool
@@ -65,12 +69,15 @@ type changesMsg struct {
 	err    error
 }
 
-// diffMsg is a file's diff. raw is set when it came plain, to be highlighted next.
+// diffMsg is a file's diff. raw is set when it came plain, to be highlighted next. unchanged means it is the same
+// as the one on screen, and diff is empty.
 type diffMsg struct {
-	source changeSource
-	change git.Change
-	diff   diff.Diff
-	raw    *git.FileDiff
+	source    changeSource
+	change    git.Change
+	diff      diff.Diff
+	raw       *git.FileDiff
+	print     string
+	unchanged bool
 }
 
 func loadChanges(idx int, source changeSource, from mode) tea.Cmd {
@@ -80,23 +87,49 @@ func loadChanges(idx int, source changeSource, from mode) tea.Cmd {
 	}
 }
 
-func loadDiff(source changeSource, c git.Change) tea.Cmd {
+// loadDiff reads a file's diff. When it matches the fingerprint of the one on screen, it says so rather than building
+// it again, which is what makes refreshing an open diff every few seconds cheap.
+func loadDiff(source changeSource, c git.Change, onScreen string) tea.Cmd {
 	return func() tea.Msg {
 		d, err := source.Diff(c)
 		if err != nil {
 			return diffMsg{source: source, change: c, diff: diff.Message("Could not read the diff: " + err.Error())}
 		}
-		if diff.Slow(d) {
-			return diffMsg{source: source, change: c, diff: diff.Plain(d), raw: &d}
+		print := fingerprint(d)
+		switch {
+		case print == onScreen:
+			return diffMsg{source: source, change: c, print: print, unchanged: true}
+		case diff.Slow(d):
+			return diffMsg{source: source, change: c, diff: diff.Plain(d), raw: &d, print: print}
 		}
-		return diffMsg{source: source, change: c, diff: diff.New(d)}
+		return diffMsg{source: source, change: c, diff: diff.New(d), print: print}
 	}
 }
 
-func highlightDiff(source changeSource, c git.Change, d git.FileDiff) tea.Cmd {
+func highlightDiff(source changeSource, c git.Change, d git.FileDiff, print string) tea.Cmd {
 	return func() tea.Msg {
-		return diffMsg{source: source, change: c, diff: diff.New(d)}
+		return diffMsg{source: source, change: c, diff: diff.New(d), print: print}
 	}
+}
+
+// fingerprint sums up everything a diff is drawn from.
+func fingerprint(d git.FileDiff) string {
+	h := sha256.New()
+	for _, s := range append([]string{d.OldPath, d.Path, d.Before, d.After}, d.Patch...) {
+		fmt.Fprintf(h, "%d:%s", len(s), s)
+	}
+	return string(h.Sum(nil))
+}
+
+// watch reads the working folder again, so an open diff keeps up with edits made outside repotui. It does nothing
+// for a stash, which doesn't change, while a refresh is still under way, or while a commit message is being typed.
+func (v review) watch() (review, tea.Cmd) {
+	r, ok := v.source.(git.Repo)
+	if !ok || v.watching || v.committing {
+		return v, nil
+	}
+	v.watching = true
+	return v, loadChanges(v.idx, r, modeDiff)
 }
 
 // open starts over on another source. files must not be empty.
@@ -148,7 +181,11 @@ func (v review) stash() (git.Stash, bool) {
 }
 
 func (v review) loadSelected() tea.Cmd {
-	return loadDiff(v.source, v.file())
+	onScreen := ""
+	if v.shown.Path == v.file().Path {
+		onScreen = v.print
+	}
+	return loadDiff(v.source, v.file(), onScreen)
 }
 
 func (v review) selectFile(i int) (review, tea.Cmd) {
@@ -168,13 +205,17 @@ func (v review) show(msg diffMsg) (review, tea.Cmd) {
 	if msg.source != v.source || msg.change.Path != v.file().Path {
 		return v, nil
 	}
+	if msg.unchanged && msg.change.Path == v.shown.Path {
+		v.shown = msg.change
+		return v, nil
+	}
 	if msg.change.Path != v.shown.Path {
 		v.top = 0
 	}
-	v.shown, v.diff = msg.change, msg.diff
+	v.shown, v.diff, v.print = msg.change, msg.diff, msg.print
 	var cmd tea.Cmd
 	if msg.raw != nil {
-		cmd = highlightDiff(msg.source, msg.change, *msg.raw)
+		cmd = highlightDiff(msg.source, msg.change, *msg.raw, msg.print)
 	}
 	return v.clampScroll(), cmd
 }

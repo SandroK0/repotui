@@ -236,8 +236,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		return m.resize(msg.Width, msg.Height), nil
 	case tickMsg:
-		cmd := m.refresh()
-		return m, tea.Batch(cmd, tick())
+		cmds := []tea.Cmd{m.refresh(), tick()}
+		if m.mode == modeDiff {
+			var cmd tea.Cmd
+			m.review, cmd = m.review.watch()
+			cmds = append(cmds, cmd)
+		}
+		return m, tea.Batch(cmds...)
 	case spinMsg:
 		m.frame++
 		return m, spin()
@@ -398,6 +403,9 @@ func (m model) View() string {
 
 // openReview shows changes that have been read, or updates the diff view if it is showing them already.
 func (m model) openReview(msg changesMsg) (model, tea.Cmd) {
+	if msg.from == modeDiff && msg.source == m.review.source {
+		m.review.watching = false
+	}
 	// Ignore a late reply when the user has already moved on to something else.
 	if m.mode != msg.from || msg.idx != m.cursor || (m.mode == modeDiff && msg.source != m.review.source) {
 		return m, nil

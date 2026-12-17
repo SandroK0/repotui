@@ -116,7 +116,7 @@ In the file list, `●` marks a staged file and `◐` one that is only partly st
 
 You can also use the mouse: click a file to open it, click the diff to scroll it with the keys, drag the edge between the two to resize them, and use the wheel over either side. To select text in the diff view, hold your terminal's bypass key while dragging (usually `shift`, or `option` in iTerm2 and `fn` in Terminal).
 
-The 3-second refresh doesn't touch an open diff; press `r` to reload it.
+An open diff keeps up with the working folder by itself: every 3 seconds it reads the files again, so you can watch edits land as an editor or an agent makes them, without losing your place. `r` reloads it at once. A stash doesn't change, so it isn't reread.
 
 ![Unified diff](docs/screenshots/diff-unified.png)
 

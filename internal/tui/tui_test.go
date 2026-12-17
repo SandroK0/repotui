@@ -530,3 +530,70 @@ func TestEmptyFolderExplainsWhatToDo(t *testing.T) {
 		t.Fatalf("view:\n%s", view)
 	}
 }
+
+// watch is one tick of the timer while the diff view is open.
+func watch(m tea.Model) tea.Model {
+	mm := m.(model)
+	var cmd tea.Cmd
+	mm.review, cmd = mm.review.watch()
+	return drive(mm, cmd)
+}
+
+func TestOpenDiffKeepsUpWithEditsElsewhere(t *testing.T) {
+	_, repo := setup(t)
+	var lines []string
+	for i := range 80 {
+		lines = append(lines, fmt.Sprintf("line %d", i+1))
+	}
+	write := func() {
+		os.WriteFile(filepath.Join(repo.Path, "long"), []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	}
+	write()
+	m := press(newTestModel(t, repo), "d", "enter", "j", "j", "j", "j", "j")
+	before := m.(model).review
+
+	// Nothing changed: the diff on screen is kept as it is, not rebuilt.
+	m = watch(m)
+	if got := m.(model).review; got.top != 5 || got.print != before.print || got.watching {
+		t.Fatalf("idle tick: top %d, rebuilt %v, watching %v", got.top, got.print != before.print, got.watching)
+	}
+
+	lines[0] = "changed by someone else"
+	write()
+	os.WriteFile(filepath.Join(repo.Path, "another"), []byte("new\n"), 0o644)
+	m = watch(m)
+	got := m.(model).review
+	if got.top != 5 || got.print == before.print || got.file().Path != "long" || len(got.files) != 2 {
+		t.Fatalf("after an edit: top %d, rebuilt %v, file %q, %d files", got.top, got.print != before.print, got.file().Path, len(got.files))
+	}
+	if !strings.Contains(press(m, "g").View(), "changed by someone else") {
+		t.Fatalf("edit not shown:\n%s", press(m, "g").View())
+	}
+}
+
+func TestWatchLeavesStashesAndCommitMessagesAlone(t *testing.T) {
+	_, repo := setup(t)
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("edited\n"), 0o644)
+	m := press(newTestModel(t, repo), "d").(model)
+
+	m.review.committing = true
+	if _, cmd := m.review.watch(); cmd != nil {
+		t.Error("refreshed while a commit message was being typed")
+	}
+	m.review.committing = false
+	v, cmd := m.review.watch()
+	if cmd == nil || !v.watching {
+		t.Fatal("no refresh of the working folder")
+	}
+	if _, again := v.watch(); again != nil {
+		t.Error("started a second refresh while one was under way")
+	}
+
+	if err := repo.Stash(); err != nil {
+		t.Fatal(err)
+	}
+	m = press(newTestModel(t, repo), "z", "enter").(model)
+	if _, cmd := m.review.watch(); m.mode != modeDiff || cmd != nil {
+		t.Errorf("stash: mode %v, refreshed %v", m.mode, cmd != nil)
+	}
+}

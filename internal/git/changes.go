@@ -185,7 +185,7 @@ func (r Repo) Diff(c Change) (FileDiff, error) {
 
 // fileAt is a file's content in a commit, or empty if it isn't there.
 func (r Repo) fileAt(rev, path string) string {
-	text, err := r.gitRaw("show", rev+":"+path)
+	text, err := r.read("show", rev+":"+path)
 	if err != nil || len(text) > maxContent {
 		return ""
 	}
@@ -228,7 +228,7 @@ func (r Repo) patch(c Change) ([]string, error) {
 	if c.OldPath != "" {
 		args = append(args, c.OldPath)
 	}
-	out, err := r.gitRaw(append(args, c.Path)...)
+	out, err := r.read(append(args, c.Path)...)
 	if err != nil {
 		return nil, err
 	}
