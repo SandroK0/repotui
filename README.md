@@ -103,7 +103,7 @@ Press `d` on a repo with changes. Its changed files are listed on the left, grou
 | `g` / `G` | Top or bottom of the diff |
 | `a` | Stage the file, or unstage it if it's all staged already |
 | `c` | Commit the staged files, with a one-line message |
-| `e` | Open the file in `$VISUAL` or `$EDITOR` at the line on screen |
+| `e` | Open the file at the line on screen in `$VISUAL` or `$EDITOR`, or else in Neovim, Vim or vi, whichever is installed |
 | `y` | Copy the file's path |
 | `<` / `>` | Make the file list narrower or wider (`=` puts it back) |
 | `s` | Switch between side by side (the default) and unified |

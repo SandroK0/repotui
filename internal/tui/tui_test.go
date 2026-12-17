@@ -510,8 +510,25 @@ func TestPrefsAreKept(t *testing.T) {
 }
 
 func TestEditorCommands(t *testing.T) {
+	// With no editor set, the first of nvim, vim and vi on the PATH is used.
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "")
+	for _, e := range []string{"", "vim", "nvim"} {
+		if e != "" {
+			os.WriteFile(filepath.Join(bin, e), []byte("#!/bin/sh\n"), 0o755)
+		}
+		want := e
+		if want == "" {
+			want = "vi"
+		}
+		if got := editorCommand("/r/f", 12).Args[0]; filepath.Base(got) != want {
+			t.Errorf("with %q installed: %q, want %q", e, got, want)
+		}
+	}
+
 	for editor, want := range map[string]string{
-		"":        "vi +12 /r/f",
 		"nvim":    "nvim +12 /r/f",
 		"code -w": "code -w --goto /r/f:12",
 		"zed":     "zed /r/f:12",

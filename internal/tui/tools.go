@@ -11,14 +11,15 @@ import (
 	"github.com/muesli/termenv"
 )
 
-// editorCommand opens a file at a line in the user's editor: $VISUAL, then $EDITOR, then vi.
+// editorCommand opens a file at a line in the user's editor: $VISUAL, then $EDITOR, then the first of nvim, vim and
+// vi that is installed.
 func editorCommand(path string, line int) *exec.Cmd {
 	editor := os.Getenv("VISUAL")
 	if editor == "" {
 		editor = os.Getenv("EDITOR")
 	}
 	if editor == "" {
-		editor = "vi"
+		editor = defaultEditor()
 	}
 	fields := strings.Fields(editor)
 	args := fields[1:]
@@ -32,6 +33,17 @@ func editorCommand(path string, line int) *exec.Cmd {
 		args = append(args, fmt.Sprintf("+%d", line), path)
 	}
 	return exec.Command(fields[0], args...)
+}
+
+// defaultEditor is the editor used when none is set: Neovim if it is installed, so its config is used, then Vim,
+// then vi.
+func defaultEditor() string {
+	for _, e := range []string{"nvim", "vim"} {
+		if _, err := exec.LookPath(e); err == nil {
+			return e
+		}
+	}
+	return "vi"
 }
 
 // editedMsg says the editor has closed.
