@@ -13,6 +13,7 @@ type prefs struct {
 	Theme   string `json:"theme,omitempty"`
 	Unified bool   `json:"unified,omitempty"`
 	Sidebar int    `json:"sidebar,omitempty"`
+	Split   int    `json:"split,omitempty"`
 	Recent  bool   `json:"sort_recent,omitempty"`
 	// Selected is the repo last selected, by the folder repotui was run on.
 	Selected map[string]string `json:"selected,omitempty"`
@@ -64,6 +65,9 @@ func (m model) withPrefs(p prefs) (model, bool) {
 		m.review.layout = diff.Unified
 	}
 	m.review.sideW = max(0, p.Sidebar)
+	if p.Split >= diff.MinSplit && p.Split <= diff.MaxSplit {
+		m.review.split = p.Split
+	}
 	m.recent = p.Recent
 	for i, v := range m.repos {
 		if v.repo.Name == p.Selected[m.root] {
@@ -79,6 +83,7 @@ func (m model) prefs(old prefs) prefs {
 	p.Theme = diff.Themes[m.review.theme].Name
 	p.Unified = m.review.layout == diff.Unified
 	p.Sidebar = m.review.sideW
+	p.Split = m.review.split
 	p.Recent = m.recent
 	if len(m.repos) > 0 {
 		sel := map[string]string{}

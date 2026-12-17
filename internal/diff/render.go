@@ -19,7 +19,7 @@ func (t Theme) unifiedLine(l line, w, numW int) string {
 }
 
 // splitLine renders one side-by-side row, the old file's line in the left column and the new one's in the right.
-func (t Theme) splitLine(lines []line, r row, w, numW int) string {
+func (t Theme) splitLine(lines []line, r row, half, w, numW int) string {
 	if r.left == r.right {
 		if l := lines[r.left]; l.kind == lineHunk || l.kind == lineNote {
 			return t.spanLine(l, w, numW+2)
@@ -37,7 +37,9 @@ func (t Theme) splitLine(lines []line, r row, w, numW int) string {
 		gutter := " " + lineNumber(n, numW) + " "
 		return lipgloss.NewStyle().Background(t.colors(l.kind).num).Foreground(t.Muted).Render(gutter) + t.code(l, w-len(gutter))
 	}
-	half := (w - 1) / 2
+	// Each side keeps room for its line numbers and a little code.
+	least := numW + 6
+	half = max(min(half, w-1-least), min(least, (w-1)/2))
 	rule := lipgloss.NewStyle().Background(t.context.bg).Foreground(t.Muted).Render("│")
 	return cell(r.left, half, true) + rule + cell(r.right, w-1-half, false)
 }

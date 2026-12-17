@@ -34,8 +34,8 @@ func TestRenderFillsItsSpaceExactly(t *testing.T) {
 	}})
 	for _, theme := range Themes {
 		for _, layout := range []Layout{Unified, SideBySide} {
-			for _, size := range [][2]int{{40, 2}, {41, 12}, {120, 12}} {
-				out := d.Render(theme, layout, 1, size[0], size[1])
+			for _, size := range [][3]int{{40, 2, 0}, {41, 12, 0}, {120, 12, 0}, {40, 4, 15}, {120, 4, 85}, {41, 4, 1}, {41, 4, 99}} {
+				out := d.Render(theme, layout, size[2], 1, size[0], size[1])
 				if len(out) != size[1] {
 					t.Errorf("%v: %d lines", size, len(out))
 				}

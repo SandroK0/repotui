@@ -74,6 +74,7 @@ var diffKeys = []keyGroup{
 	}},
 	{"View", []string{
 		"< > =", "file list width",
+		"{ } =", "old / new split",
 		"s", "side by side / unified",
 		"t", "dark / light theme",
 		"r", "reload",

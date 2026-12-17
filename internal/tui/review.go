@@ -52,12 +52,14 @@ type review struct {
 	committing bool   // the commit message is being typed
 	message    string // of the commit
 
-	dragging bool // the sidebar's edge is being dragged
+	dragging  bool // the sidebar's edge is being dragged
+	splitting bool // the rule between the old and new versions is being dragged
 
 	// Choices that last until the app is closed.
 	layout diff.Layout
 	theme  int
 	sideW  int // sidebar width the user picked; 0 until they resize it
+	split  int // the old version's share of a side-by-side diff in percent; 0 for half
 }
 
 // changesMsg is a source's list of changes. from is the screen that asked for it.
@@ -135,7 +137,7 @@ func (v review) watch() (review, tea.Cmd) {
 // open starts over on another source. files must not be empty.
 func (v review) open(idx int, name string, source changeSource, files []git.Change) (review, tea.Cmd) {
 	return review{
-		width: v.width, height: v.height, layout: v.layout, theme: v.theme, sideW: v.sideW,
+		width: v.width, height: v.height, layout: v.layout, theme: v.theme, sideW: v.sideW, split: v.split,
 		idx: idx, name: name, source: source,
 	}.setFiles(files)
 }
@@ -276,7 +278,11 @@ func (v review) help() string {
 	} else {
 		keys = append(keys, "a", "stage", "c", "commit")
 	}
-	keys = append(keys, "e", "edit", "s", "layout", "?", "all keys")
+	keys = append(keys, "e", "edit", "s", "layout")
+	if v.layout == diff.SideBySide {
+		keys = append(keys, "{/}", "split")
+	}
+	keys = append(keys, "?", "all keys")
 	if v.inDiff {
 		keys = append(keys, "esc", "files")
 	} else {
@@ -312,8 +318,20 @@ func (v review) handleKey(key string) (_ review, _ tea.Cmd, done bool) {
 		}
 		v.sideW = v.sidebarWidth() + step
 		v.sideW = v.sidebarWidth()
+	case "{", "}":
+		if v.layout != diff.SideBySide {
+			break
+		}
+		if v.split == 0 {
+			v.split = 50
+		}
+		if key == "{" {
+			v.split = max(diff.MinSplit, v.split-splitStep)
+		} else {
+			v.split = min(diff.MaxSplit, v.split+splitStep)
+		}
 	case "=":
-		v.sideW = 0
+		v.sideW, v.split = 0, 0
 	case "t":
 		v.theme = (v.theme + 1) % len(diff.Themes)
 	case "tab":
@@ -370,9 +388,14 @@ func (v review) handleMouse(msg tea.MouseMsg) (review, tea.Cmd) {
 			v.sideW = msg.X + 1
 			v.sideW = v.sidebarWidth()
 		}
+		if v.splitting {
+			// So does the rule between the versions.
+			w := v.diffWidth()
+			v.split = max(diff.MinSplit, min(diff.MaxSplit, (msg.X-v.diffLeft())*100/max(1, w-1)))
+		}
 		return v, nil
 	case tea.MouseActionRelease:
-		v.dragging = false
+		v.dragging, v.splitting = false, false
 		return v, nil
 	}
 	overFiles := msg.X < sideW
@@ -386,6 +409,12 @@ func (v review) handleMouse(msg tea.MouseMsg) (review, tea.Cmd) {
 		if (msg.X == sideW-1 || msg.X == sideW) && msg.Y > 0 && msg.Y < 3+v.diffHeight() {
 			v.dragging = true
 			return v, nil
+		}
+		if v.layout == diff.SideBySide && onRow && row > 0 {
+			if rule := v.diffLeft() + diff.SplitColumn(v.split, v.diffWidth()); msg.X >= rule-1 && msg.X <= rule+1 {
+				v.splitting = true
+				return v, nil
+			}
 		}
 		if !overFiles {
 			v.inDiff = v.inDiff || (msg.Y > 0 && msg.Y < 3+v.diffHeight())
@@ -424,7 +453,7 @@ func (v review) toggleLayout() review {
 
 // panes is the whole diff view: the changed files on the left and the selected file's diff on the right.
 func (v review) panes() string {
-	w, rows := v.width, v.diffHeight()+1
+	rows := v.diffHeight() + 1
 	sideW := v.sidebarWidth()
 	files, code := boxStyle, boxStyle.Padding(0)
 	if v.inDiff {
@@ -432,18 +461,29 @@ func (v review) panes() string {
 	} else {
 		files = files.BorderForeground(accent)
 	}
-	diffW := max(20, w-sideW-2)
+	diffW := v.diffWidth()
 	return lipgloss.JoinHorizontal(lipgloss.Top,
 		files.Width(sideW-2).Render(strings.Join(v.sidebar(sideW-4, rows), "\n")),
 		code.Width(diffW).Render(strings.Join(v.diffPane(diffW, rows), "\n")))
 }
 
-// Limits on the sidebar's width, and how much one key press changes it.
+// Limits on the sidebar's width, and how much one key press changes it or the split between the versions.
 const (
 	minSidebar  = 16
 	minDiffPane = 40
 	sidebarStep = 4
+	splitStep   = 5
 )
+
+// diffWidth is the width of the diff inside its border.
+func (v review) diffWidth() int {
+	return max(20, v.width-v.sidebarWidth()-2)
+}
+
+// diffLeft is the screen column where the diff starts, inside its border.
+func (v review) diffLeft() int {
+	return v.sidebarWidth() + 1
+}
 
 // sidebarWidth is the sidebar's width including its border: the user's choice if they made one, kept on screen and
 // leaving room for the diff.
@@ -556,7 +596,7 @@ func (v review) sidebar(w, rows int) []string {
 
 // diffPane is the selected file's title and diff, in exactly rows lines of exactly w columns.
 func (v review) diffPane(w, rows int) []string {
-	return append([]string{v.diffTitle(w)}, v.diff.Render(diff.Themes[v.theme], v.layout, v.top, w, rows-1)...)
+	return append([]string{v.diffTitle(w)}, v.diff.Render(diff.Themes[v.theme], v.layout, v.split, v.top, w, rows-1)...)
 }
 
 func (v review) diffTitle(w int) string {

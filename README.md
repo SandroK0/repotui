@@ -105,7 +105,9 @@ Press `d` on a repo with changes. Its changed files are listed on the left, grou
 | `c` | Commit the staged files, with a one-line message |
 | `e` | Open the file at the line on screen in `$VISUAL` or `$EDITOR`, or else in Neovim, Vim or vi, whichever is installed |
 | `y` | Copy the file's path |
-| `<` / `>` | Make the file list narrower or wider (`=` puts it back) |
+| `<` / `>` | Make the file list narrower or wider |
+| `{` / `}` | Move the line between the old and new versions left or right, side by side |
+| `=` | Put the file list and that line back where they started |
 | `s` | Switch between side by side (the default) and unified |
 | `t` | Switch between the GitHub dark and GitHub light themes |
 | `r` | Reload the files and the diff |
@@ -114,7 +116,7 @@ Press `d` on a repo with changes. Its changed files are listed on the left, grou
 
 In the file list, `●` marks a staged file and `◐` one that is only partly staged. Committing runs your git hooks as usual.
 
-You can also use the mouse: click a file to open it, click the diff to scroll it with the keys, drag the edge between the two to resize them, and use the wheel over either side. To select text in the diff view, hold your terminal's bypass key while dragging (usually `shift`, or `option` in iTerm2 and `fn` in Terminal).
+You can also use the mouse: click a file to open it, click the diff to scroll it with the keys, drag the edge between the two to resize them, drag the line between the old and new versions to move it, and use the wheel over either side. To select text in the diff view, hold your terminal's bypass key while dragging (usually `shift`, or `option` in iTerm2 and `fn` in Terminal).
 
 An open diff keeps up with the working folder by itself: every 3 seconds it reads the files again, so you can watch edits land as an editor or an agent makes them, without losing your place. `r` reloads it at once. A stash doesn't change, so it isn't reread.
 

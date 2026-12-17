@@ -614,3 +614,52 @@ func TestWatchLeavesStashesAndCommitMessagesAlone(t *testing.T) {
 		t.Errorf("stash: mode %v, refreshed %v", m.mode, cmd != nil)
 	}
 }
+
+func TestSplitBetweenVersionsMoves(t *testing.T) {
+	_, repo := setup(t)
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("edited\n"), 0o644)
+	m := press(newTestModel(t, repo), "d")
+	split := func() int { return m.(model).review.split }
+
+	if m = press(m, "}", "}"); split() != 60 {
+		t.Fatalf("after }}: %d", split())
+	}
+	for range 30 {
+		m = press(m, "{")
+	}
+	if split() != diff.MinSplit {
+		t.Fatalf("narrowest: %d", split())
+	}
+
+	// Drag the rule from where it is to the middle of the diff.
+	v := m.(model).review
+	rule := v.diffLeft() + diff.SplitColumn(v.split, v.diffWidth())
+	middle := v.diffLeft() + (v.diffWidth()-1)/2
+	mouse := func(x int, action tea.MouseAction) {
+		next, cmd := m.Update(tea.MouseMsg{X: x, Y: 5, Button: tea.MouseButtonLeft, Action: action})
+		m = drive(next, cmd)
+	}
+	mouse(rule, tea.MouseActionPress)
+	mouse(middle, tea.MouseActionMotion)
+	mouse(middle, tea.MouseActionRelease)
+	mouse(middle+20, tea.MouseActionMotion)
+	if split() < 48 || split() > 52 || m.(model).review.splitting {
+		t.Fatalf("after dragging to the middle: %d, dragging %v", split(), m.(model).review.splitting)
+	}
+	for _, l := range strings.Split(m.View(), "\n") {
+		if lipgloss.Width(l) > 100 {
+			t.Fatalf("line is %d wide: %q", lipgloss.Width(l), l)
+		}
+	}
+
+	if m = press(m, "esc", "d"); split() < 48 || split() > 52 {
+		t.Fatalf("split not kept when reopening: %d", split())
+	}
+	if m = press(m, "="); split() != 0 {
+		t.Fatalf("after =: %d", split())
+	}
+	// It only applies side by side.
+	if m = press(m, "s", "}"); split() != 0 {
+		t.Fatalf("moved in the unified layout: %d", split())
+	}
+}

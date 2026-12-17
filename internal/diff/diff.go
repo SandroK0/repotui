@@ -113,11 +113,29 @@ func (d Diff) FileLine(pos int, layout Layout) int {
 }
 
 // Render draws the diff from line top down, as exactly h lines of exactly w columns.
-func (d Diff) Render(t Theme, layout Layout, top, w, h int) []string {
+// Limits on where the side-by-side split can sit, as the old version's share of the width in percent.
+const (
+	MinSplit = 15
+	MaxSplit = 85
+)
+
+// SplitColumn is the column of the rule between the old and new versions in a side-by-side diff w columns wide, with
+// the old version taking split percent of it; 0 means half.
+func SplitColumn(split, w int) int {
+	if split == 0 {
+		return (w - 1) / 2
+	}
+	split = max(MinSplit, min(split, MaxSplit))
+	return max(1, min((w-1)*split/100, w-2))
+}
+
+// Render draws the lines from top that fit in w columns and h rows. In a side-by-side layout split is the old
+// version's share of the width in percent; 0 means half.
+func (d Diff) Render(t Theme, layout Layout, split, top, w, h int) []string {
 	var out []string
 	for i := max(0, top); i < min(d.Len(layout), top+h); i++ {
 		if layout == SideBySide {
-			out = append(out, t.splitLine(d.lines, d.rows[i], w, d.numW))
+			out = append(out, t.splitLine(d.lines, d.rows[i], SplitColumn(split, w), w, d.numW))
 		} else {
 			out = append(out, t.unifiedLine(d.lines[i], w, d.numW))
 		}
