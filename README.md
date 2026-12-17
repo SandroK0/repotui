@@ -95,12 +95,13 @@ Press `d` on a repo with changes. Its changed files are listed on the left, grou
 | `n` / `p` | Next or previous file, from either side |
 | `space` / `b` | Page down or up |
 | `g` / `G` | Top or bottom of the diff |
+| `<` / `>` | Make the file list narrower or wider (`=` puts it back) |
 | `s` | Switch between side by side (the default) and unified |
 | `t` | Switch between the GitHub dark and GitHub light themes |
 | `r` | Reload the files and the diff |
 | `esc` | Back |
 
-You can also use the mouse: click a file to open it, click the diff to scroll it with the keys, and use the wheel over either side. To select text in the diff view, hold your terminal's bypass key while dragging (usually `shift`, or `option` in iTerm2 and `fn` in Terminal).
+You can also use the mouse: click a file to open it, click the diff to scroll it with the keys, drag the edge between the two to resize them, and use the wheel over either side. To select text in the diff view, hold your terminal's bypass key while dragging (usually `shift`, or `option` in iTerm2 and `fn` in Terminal).
 
 The 3-second refresh doesn't touch an open diff; press `r` to reload it.
 

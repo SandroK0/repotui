@@ -269,6 +269,52 @@ func TestSplitToggleKeepsPlaceAndShowsBothSides(t *testing.T) {
 		t.Fatalf("back to unified: split %v, scroll %d", got.review.layout, got.review.top)
 	}
 }
+func TestSidebarResizes(t *testing.T) {
+	_, repo := setup(t)
+	os.WriteFile(filepath.Join(repo.Path, "readme"), []byte("edited\n"), 0o644)
+	m := press(newTestModel(t, repo), "d")
+	width := func() int { return m.(model).review.sidebarWidth() }
+	start := width()
+
+	if m = press(m, ">", ">"); width() != start+8 {
+		t.Fatalf("after >>: %d, started at %d", width(), start)
+	}
+	for range 50 {
+		m = press(m, "<")
+	}
+	if width() != minSidebar {
+		t.Fatalf("narrowest: %d", width())
+	}
+
+	mouse := func(x int, action tea.MouseAction) {
+		next, cmd := m.Update(tea.MouseMsg{X: x, Y: 10, Button: tea.MouseButtonLeft, Action: action})
+		m = drive(next, cmd)
+	}
+	mouse(minSidebar-1, tea.MouseActionPress)
+	mouse(49, tea.MouseActionMotion)
+	mouse(49, tea.MouseActionRelease)
+	mouse(70, tea.MouseActionMotion)
+	if width() != 50 || m.(model).review.dragging {
+		t.Fatalf("after dragging to column 49: %d, dragging %v", width(), m.(model).review.dragging)
+	}
+	for _, l := range strings.Split(m.View(), "\n") {
+		if lipgloss.Width(l) > 100 {
+			t.Fatalf("line is %d wide: %q", lipgloss.Width(l), l)
+		}
+	}
+	if !strings.Contains(strings.Split(m.View(), "\n")[2], "1 file") {
+		t.Fatalf("view:\n%s", m.View())
+	}
+
+	m = press(m, "esc", "d")
+	if width() != 50 {
+		t.Fatalf("width not kept when reopening: %d", width())
+	}
+	if m = press(m, "="); width() != start {
+		t.Fatalf("after =: %d", width())
+	}
+}
+
 func TestLateBranchListIsIgnoredAfterMovingOn(t *testing.T) {
 	_, repo := setup(t)
 	m := newTestModel(t, repo)

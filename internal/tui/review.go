@@ -45,9 +45,12 @@ type review struct {
 	notice    string // result of the last file applied from a stash
 	noticeErr bool
 
+	dragging bool // the sidebar's edge is being dragged
+
 	// Choices that last until the app is closed.
 	layout diff.Layout
 	theme  int
+	sideW  int // sidebar width the user picked; 0 until they resize it
 }
 
 // changesMsg is a source's list of changes. from is the screen that asked for it.
@@ -85,7 +88,7 @@ func loadDiff(source changeSource, c git.Change) tea.Cmd {
 // open starts over on another source. files must not be empty.
 func (v review) open(idx int, name string, source changeSource, files []git.Change) (review, tea.Cmd) {
 	return review{
-		width: v.width, height: v.height, layout: v.layout, theme: v.theme,
+		width: v.width, height: v.height, layout: v.layout, theme: v.theme, sideW: v.sideW,
 		idx: idx, name: name, source: source,
 	}.setFiles(files)
 }
@@ -195,7 +198,7 @@ func (v review) help() string {
 	if _, ok := v.stash(); ok {
 		keys = append(keys, "a", "apply file", "A", "apply all")
 	}
-	keys = append(keys, "space/b", "page", "g/G", "top/bottom", "s", layout, "t", diff.Themes[(v.theme+1)%len(diff.Themes)].Name, "r", "reload")
+	keys = append(keys, "space/b", "page", "g/G", "top/bottom", "</>", "sidebar", "s", layout, "t", diff.Themes[(v.theme+1)%len(diff.Themes)].Name, "r", "reload")
 	if v.inDiff {
 		keys = append(keys, "esc", "files")
 	} else {
@@ -224,6 +227,15 @@ func (v review) handleKey(key string) (_ review, _ tea.Cmd, done bool) {
 		return v, cmd, false
 	case "r":
 		return v, loadChanges(v.idx, v.source, modeDiff), false
+	case "<", ">":
+		step := sidebarStep
+		if key == "<" {
+			step = -step
+		}
+		v.sideW = v.sidebarWidth() + step
+		v.sideW = v.sidebarWidth()
+	case "=":
+		v.sideW = 0
 	case "t":
 		v.theme = (v.theme + 1) % len(diff.Themes)
 	case "tab":
@@ -272,16 +284,31 @@ const wheelStep = 3
 
 // handleMouse opens a clicked file, focuses a clicked pane, and scrolls whichever pane the pointer is over.
 func (v review) handleMouse(msg tea.MouseMsg) (review, tea.Cmd) {
-	if msg.Action != tea.MouseActionPress {
+	sideW := v.sidebarWidth()
+	switch msg.Action {
+	case tea.MouseActionMotion:
+		if v.dragging {
+			// The edge follows the pointer: the sidebar's right border sits in the column under it.
+			v.sideW = msg.X + 1
+			v.sideW = v.sidebarWidth()
+		}
+		return v, nil
+	case tea.MouseActionRelease:
+		v.dragging = false
 		return v, nil
 	}
-	overFiles := msg.X < sidebarWidth(v.width)
+	overFiles := msg.X < sideW
 	// The header, the pane's border and its title come before the first row.
 	row := msg.Y - 3
 	onRow := row >= 0 && row < v.diffHeight()
 
 	switch msg.Button {
 	case tea.MouseButtonLeft:
+		// The two borders where the panes meet are the sidebar's edge, to drag.
+		if (msg.X == sideW-1 || msg.X == sideW) && msg.Y > 0 && msg.Y < 3+v.diffHeight() {
+			v.dragging = true
+			return v, nil
+		}
 		if !overFiles {
 			v.inDiff = v.inDiff || (msg.Y > 0 && msg.Y < 3+v.diffHeight())
 			break
@@ -320,7 +347,7 @@ func (v review) toggleLayout() review {
 // panes is the whole diff view: the changed files on the left and the selected file's diff on the right.
 func (v review) panes() string {
 	w, rows := v.width, v.diffHeight()+1
-	sideW := sidebarWidth(w)
+	sideW := v.sidebarWidth()
 	files, code := boxStyle, boxStyle.Padding(0)
 	if v.inDiff {
 		code = code.BorderForeground(accent)
@@ -333,8 +360,21 @@ func (v review) panes() string {
 		code.Width(diffW).Render(strings.Join(v.diffPane(diffW, rows), "\n")))
 }
 
-func sidebarWidth(w int) int {
-	return max(24, min(w*3/10, 44))
+// Limits on the sidebar's width, and how much one key press changes it.
+const (
+	minSidebar  = 16
+	minDiffPane = 40
+	sidebarStep = 4
+)
+
+// sidebarWidth is the sidebar's width including its border: the user's choice if they made one, kept on screen and
+// leaving room for the diff.
+func (v review) sidebarWidth() int {
+	w := v.sideW
+	if w == 0 {
+		w = max(24, min(v.width*3/10, 44))
+	}
+	return max(minSidebar, min(w, v.width-minDiffPane))
 }
 
 // sidebarRows is what each sidebar row below the title shows: an index into files, or -1 for a folder heading.
